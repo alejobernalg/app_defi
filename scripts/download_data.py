@@ -1,4 +1,4 @@
-"""Descarga precios de cierre ajustado para el taller de valoración de activos.
+"""Descarga precios de cierre ajustado para el análisis de consultoría.
 
 Uso:
     python scripts/download_data.py --tickers AAPL AMZN JPM XOM --period 2y --output data/precios_acciones.csv

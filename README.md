@@ -1,7 +1,6 @@
-<<<<<<< HEAD
-# Taller Streamlit: Predicción de Acciones sin Bola de Cristal
+# Predicción de acciones sin bola de cristal
 
-Proyecto para **Valoración de Activos**. La aplicación compara tres modelos de simulación de precios de acciones:
+Aplicación de consultoría financiera para Don Rigoberto. La solución compara tres modelos de simulación de precios de acciones:
 
 1. Movimiento Browniano Geométrico (**GBM**)
 2. Modelo de volatilidad estocástica de **Heston**
@@ -18,7 +17,7 @@ El sistema descarga precios diarios desde Yahoo Finance mediante `yfinance`, cal
 | JPM | Financiero | Sensible a tasas de interés, crédito y condiciones macrofinancieras. |
 | XOM | Energía | Sensible a precios del petróleo y factores geopolíticos. |
 
-La app permite cambiar los tickers, pero el taller exige exactamente 4 acciones.
+La app permite cambiar los tickers, pero el análisis está diseñado para exactamente 4 acciones.
 
 ## Estructura del proyecto
 
@@ -31,14 +30,7 @@ proyecto_don_rigoberto_streamlit/
 │   └── config.toml
 ├── scripts/
 │   └── download_data.py
-├── data/
-│   └── .gitkeep
-└── entregables/
-    ├── estructura_entrega.md
-    ├── guion_video_5min.md
-    ├── informe_ejecutivo.md
-    ├── proyeccion_template.csv
-    └── resultados_rmse_template.csv
+└── .gitignore
 ```
 
 ## Instalación
@@ -77,7 +69,7 @@ streamlit run app.py
 
 Luego se abre el navegador con la app. En la barra lateral puedes modificar:
 
-- Nombre del equipo
+- Nombre del equipo fijo: Error cuadrático capital
 - 4 tickers
 - Ventana histórica: 2y, 3y o 5y
 - Ventana de prueba para backtesting
@@ -87,7 +79,7 @@ Luego se abre el navegador con la app. En la barra lateral puedes modificar:
 
 ## Descargar la base de datos manualmente
 
-La app descarga datos automáticamente. Si el profesor exige anexar la base descargada, ejecuta:
+La app descarga datos automáticamente. Si se necesita generar la base descargada como archivo independiente, ejecuta:
 
 ```bash
 python scripts/download_data.py --tickers AAPL AMZN JPM XOM --period 2y --output data/precios_acciones.csv
@@ -116,19 +108,15 @@ Una vez identificado el modelo ganador por acción, se simula el próximo mes, p
 - Precio esperado: P50
 - Rango superior: P95
 
-## Entregables cubiertos
+## Archivos necesarios
 
 - Código de Streamlit: `app.py`
 - Librerías: `requirements.txt`
 - Script de descarga: `scripts/download_data.py`
 - Tabla RMSE: se visualiza y descarga desde la app como `tabla_rmse.csv`
 - Tabla de proyección: se visualiza y descarga desde la app como `tabla_proyeccion.csv`
-- Video: guion listo en `entregables/guion_video_5min.md`
-- Informe ejecutivo: `entregables/informe_ejecutivo.md`
+- Comentario ejecutivo de riesgo por acción y asignación sugerida: se visualizan y descargan desde la app
 
 ## Advertencia ejecutiva
 
 El proyecto no promete rentabilidades. Presenta escenarios simulados con base en supuestos estadísticos y datos históricos. Los precios reales pueden cambiar por eventos que no están capturados completamente por GBM, Heston o Merton.
-=======
-# proyecto_streamlit_acciones
->>>>>>> e5516756107fad3e3980545b14994945c743088b

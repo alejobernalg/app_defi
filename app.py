@@ -1,6 +1,6 @@
 """
-Taller Streamlit: Predicción de Acciones sin Bola de Cristal
-Universidad Externado - Valoración de Activos
+Predicción de acciones sin bola de cristal
+Consultoría para Don Rigoberto
 
 La aplicación compara GBM, Heston y Saltos de Merton con backtesting por RMSE,
 y proyecta rangos de precio a un mes con percentiles P5, P50 y P95.
@@ -21,6 +21,11 @@ import yfinance as yf
 
 TRADING_DAYS = 252
 DEFAULT_TICKERS = ["AAPL", "AMZN", "JPM", "XOM"]
+DEFAULT_PERIOD = "2y"
+DEFAULT_TEST_DAYS = 21
+DEFAULT_FORECAST_DAYS = 21
+DEFAULT_N_SIMS = 1000
+DEFAULT_SEED = 2026
 MODEL_NAMES = ["GBM", "Heston", "Merton"]
 
 SECTOR_MAP = {
@@ -58,7 +63,7 @@ def normalize_tickers(raw_text: str) -> List[str]:
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def download_prices(tickers: Tuple[str, ...], period: str = "2y") -> pd.DataFrame:
+def download_prices(tickers: Tuple[str, ...], period: str = DEFAULT_PERIOD) -> pd.DataFrame:
     """Descarga precios de cierre ajustados desde Yahoo Finance mediante yfinance."""
     raw = yf.download(
         list(tickers),
@@ -273,7 +278,29 @@ def percent_fmt(x: float) -> str:
 
 
 def usd_fmt(x: float) -> str:
-    return f"US$ {x:,.2f}"
+    return f"USD {x:,.2f}"
+
+
+def render_risk_comments(df: pd.DataFrame) -> None:
+    st.markdown("**Comentarios ejecutivos de riesgo**")
+    for _, row in df[["Acción", "Comentario ejecutivo de riesgo"]].iterrows():
+        st.markdown(f"- **{row['Acción']}:** {row['Comentario ejecutivo de riesgo']}")
+
+
+def risk_comment(range_width_pct: float, rmse_pct: float, expected_return_pct: float) -> str:
+    """Resume el riesgo combinando amplitud del rango, error histórico y retorno esperado."""
+    if range_width_pct >= 18 or rmse_pct >= 8:
+        level = "Riesgo alto"
+    elif range_width_pct >= 10 or rmse_pct >= 4:
+        level = "Riesgo medio"
+    else:
+        level = "Riesgo moderado"
+
+    direction = "valorización esperada positiva" if expected_return_pct >= 0 else "valorización esperada negativa"
+    return (
+        f"{level}: rango proyectado de {range_width_pct:.2f}% del precio actual, "
+        f"RMSE relativo de {rmse_pct:.2f}% y {direction}."
+    )
 
 
 def stable_seed(base_seed: int, ticker: str, model: str, extra: int = 0) -> int:
@@ -346,6 +373,7 @@ def run_analysis(
         range_width_pct = (p95 - p5) / current_price * 100
         best_rmse = float(ticker_rmse["RMSE"].min())
         best_rmse_pct = best_rmse / current_price * 100
+        executive_risk = risk_comment(range_width_pct, best_rmse_pct, expected_return)
 
         projection_records.append(
             {
@@ -361,6 +389,7 @@ def run_analysis(
                 "Amplitud rango %": float(range_width_pct),
                 "RMSE ganador": best_rmse,
                 "RMSE ganador %": best_rmse_pct,
+                "Comentario ejecutivo de riesgo": executive_risk,
             }
         )
 
@@ -386,6 +415,7 @@ def build_final_table(rmse_df: pd.DataFrame, projection_df: pd.DataFrame) -> pd.
         "Rango 5%-95%",
         "Valorización esperada %",
         "Amplitud rango %",
+        "Comentario ejecutivo de riesgo",
     ]
     final = projection_df[cols].merge(rmse_wide, on="Acción", how="left")
     ordered_cols = [
@@ -401,6 +431,7 @@ def build_final_table(rmse_df: pd.DataFrame, projection_df: pd.DataFrame) -> pd.
         "Rango 5%-95%",
         "Valorización esperada %",
         "Amplitud rango %",
+        "Comentario ejecutivo de riesgo",
     ]
     return final[ordered_cols]
 
@@ -512,22 +543,75 @@ def render_recommendation(projection_df: pd.DataFrame) -> pd.DataFrame:
     best_expected = projection_df.sort_values("Valorización esperada %", ascending=False).iloc[0]
     lowest_uncertainty = projection_df.sort_values("Amplitud rango %", ascending=True).iloc[0]
     highest_risk = projection_df.sort_values("Amplitud rango %", ascending=False).iloc[0]
+    most_attractive = alloc.iloc[0]
 
     st.subheader("Recomendación ejecutiva para Don Rigoberto")
     st.write(
-        f"Bajo el modelo con mejor desempeño en backtesting, la acción con mayor expectativa de valorización simulada es "
-        f"**{best_expected['Acción']}** ({best_expected['Valorización esperada %']:.2f}%). "
-        f"La menor incertidumbre relativa se observa en **{lowest_uncertainty['Acción']}** "
-        f"(amplitud del rango: {lowest_uncertainty['Amplitud rango %']:.2f}%), mientras que la mayor incertidumbre se observa en "
-        f"**{highest_risk['Acción']}** ({highest_risk['Amplitud rango %']:.2f}%)."
+        "La decisión responde qué debería esperar Don Rigoberto para el próximo mes y cuál acción resulta más atractiva "
+        "según el balance entre precio esperado, riesgo y calidad predictiva del modelo."
     )
+    st.success(
+        f"Bajo el score de decisión, la acción más atractiva es **{most_attractive['Acción']}**. "
+        f"Su precio esperado es {usd_fmt(most_attractive['Precio esperado P50'])}, con rango probable "
+        f"entre {usd_fmt(most_attractive['Rango inferior P5'])} y {usd_fmt(most_attractive['Rango superior P95'])}, "
+        f"y una asignación sugerida de {most_attractive['Asignación sugerida %']:.2f}%."
+    )
+
+    st.markdown("**Qué debería esperar para el próximo mes**")
+    expectation_cols = [
+        "Acción",
+        "Modelo ganador",
+        "Precio actual",
+        "Precio esperado P50",
+        "Rango inferior P5",
+        "Rango superior P95",
+        "Valorización esperada %",
+    ]
+    st.dataframe(alloc[expectation_cols].style.format({
+        "Precio actual": "USD {:,.2f}",
+        "Precio esperado P50": "USD {:,.2f}",
+        "Rango inferior P5": "USD {:,.2f}",
+        "Rango superior P95": "USD {:,.2f}",
+        "Valorización esperada %": "{:.2f}%",
+    }), use_container_width=True)
+    render_risk_comments(alloc)
+
+    st.markdown("**Puntos clave de la recomendación**")
+    st.markdown(
+        f"- Acción con mejor expectativa de valorización: **{best_expected['Acción']}** "
+        f"({best_expected['Valorización esperada %']:.2f}%).\n"
+        f"- Acción con menor incertidumbre en el rango proyectado: **{lowest_uncertainty['Acción']}** "
+        f"({lowest_uncertainty['Amplitud rango %']:.2f}% de amplitud).\n"
+        f"- Acción con mayor riesgo: **{highest_risk['Acción']}** "
+        f"({highest_risk['Amplitud rango %']:.2f}% de amplitud).\n"
+        f"- Acción más atractiva por balance entre precio esperado, riesgo y calidad predictiva: "
+        f"**{most_attractive['Acción']}**."
+    )
+
+    st.markdown("**Asignación porcentual sugerida**")
+    allocation_cols = ["Acción", "Asignación sugerida %", "Valorización esperada %", "Amplitud rango %", "RMSE ganador %"]
+    st.dataframe(alloc[allocation_cols].style.format({
+        "Asignación sugerida %": "{:.2f}%",
+        "Valorización esperada %": "{:.2f}%",
+        "Amplitud rango %": "{:.2f}%",
+        "RMSE ganador %": "{:.2f}%",
+    }), use_container_width=True)
+
     st.warning(
         "Esta recomendación no promete rentabilidades. Comunica escenarios simulados con base en datos históricos, "
         "backtesting y supuestos estadísticos. Los precios reales pueden cambiar por noticias, tasas, resultados financieros, "
         "liquidez y eventos no capturados por los modelos."
     )
 
-    cols = ["Acción", "Modelo ganador", "Valorización esperada %", "Amplitud rango %", "RMSE ganador %", "Asignación sugerida %"]
+    st.markdown("**Detalle de decisión**")
+    cols = [
+        "Acción",
+        "Modelo ganador",
+        "Valorización esperada %",
+        "Amplitud rango %",
+        "RMSE ganador %",
+        "Asignación sugerida %",
+    ]
     st.dataframe(alloc[cols].style.format({
         "Valorización esperada %": "{:.2f}%",
         "Amplitud rango %": "{:.2f}%",
@@ -538,29 +622,62 @@ def render_recommendation(projection_df: pd.DataFrame) -> pd.DataFrame:
 
 
 def main() -> None:
-    st.set_page_config(page_title="Predicción de Acciones sin Bola de Cristal", layout="wide")
+    st.set_page_config(page_title="Predicción de acciones sin bola de cristal", layout="wide")
 
-    st.title("Predicción de Acciones sin Bola de Cristal")
+    st.title("Predicción de acciones sin bola de cristal")
     st.caption("GBM vs. Heston vs. Saltos de Merton | Backtesting con RMSE | Proyección a 21 días bursátiles")
 
     with st.sidebar:
         st.header("Parámetros del análisis")
-        team_name = st.text_input("Nombre del equipo", value="Equipo Don Rigoberto")
-        ticker_text = st.text_input("4 tickers separados por coma", value=", ".join(DEFAULT_TICKERS))
-        period = st.selectbox("Ventana histórica", options=["2y", "3y", "5y"], index=0)
-        test_days = st.slider("Ventana de prueba / backtesting", min_value=10, max_value=63, value=21, step=1)
-        forecast_days = st.slider("Horizonte de proyección", min_value=10, max_value=63, value=21, step=1)
-        n_sims = st.slider("Simulaciones Monte Carlo", min_value=1000, max_value=5000, value=1000, step=500)
-        seed = st.number_input("Semilla aleatoria", min_value=1, value=2026, step=1)
-        run_button = st.button("Ejecutar análisis", type="primary")
+        team_name = "Error cuadrático capital"
+        st.text_input("Nombre del equipo", value=team_name, disabled=True)
+        ticker_text = st.text_input(
+            "4 tickers separados por coma",
+            value=", ".join(DEFAULT_TICKERS),
+            help="El análisis está diseñado para exactamente 4 acciones del mercado estadounidense.",
+        )
+        period_options = ["2y", "3y", "5y"]
+        period = st.selectbox(
+            "Ventana histórica",
+            options=period_options,
+            index=period_options.index(DEFAULT_PERIOD),
+            help="La ventana histórica base del análisis es de 2 años.",
+        )
+        test_days = st.slider(
+            "Ventana de prueba / backtesting",
+            min_value=10,
+            max_value=63,
+            value=DEFAULT_TEST_DAYS,
+            step=1,
+            help="El último mes observado equivale aproximadamente a 21 días bursátiles.",
+        )
+        forecast_days = st.slider(
+            "Horizonte de proyección",
+            min_value=10,
+            max_value=63,
+            value=DEFAULT_FORECAST_DAYS,
+            step=1,
+            help="La proyección solicitada es de 1 mes, aproximadamente 21 días bursátiles.",
+        )
+        n_sims = st.slider(
+            "Simulaciones Monte Carlo",
+            min_value=DEFAULT_N_SIMS,
+            max_value=5000,
+            value=DEFAULT_N_SIMS,
+            step=500,
+            help="El análisis usa mínimo 1.000 trayectorias por modelo y acción.",
+        )
+        seed = st.number_input("Semilla aleatoria", min_value=1, value=DEFAULT_SEED, step=1)
+        st.button("Ejecutar análisis", type="primary")
 
     st.markdown(f"**Equipo:** {team_name}")
     tickers = normalize_tickers(ticker_text)
 
     if len(tickers) != 4:
-        st.error("El taller pide exactamente 4 acciones. Ingresa 4 tickers separados por coma.")
+        st.error("El análisis requiere exactamente 4 acciones. Ingresa 4 tickers separados por coma.")
         st.stop()
 
+    st.subheader("Selección de las 4 acciones analizadas")
     st.write(
         "Acciones seleccionadas: "
         + ", ".join([f"**{t}** ({SECTOR_MAP.get(t, 'sector por justificar')})" for t in tickers])
@@ -584,9 +701,10 @@ def main() -> None:
 
     final_table = build_final_table(rmse_df, projection_df)
 
-    st.header("1. Datos históricos y retornos")
+    st.header("1. Gráfico histórico de precios")
     st.plotly_chart(make_price_chart(prices, tickers), use_container_width=True)
 
+    st.header("2. Gráfico de retornos logarítmicos")
     tabs = st.tabs(tickers)
     for tab, ticker in zip(tabs, tickers):
         with tab:
@@ -594,32 +712,7 @@ def main() -> None:
             st.write("Últimos precios disponibles")
             st.dataframe(prices[[ticker]].tail(10), use_container_width=True)
 
-    st.header("2. Backtesting y RMSE")
-    st.dataframe(rmse_df.style.format({"RMSE": "{:.4f}", "RMSE % precio": "{:.2f}%"}), use_container_width=True)
-    st.plotly_chart(make_rmse_chart(rmse_df), use_container_width=True)
-
-    st.header("3. Tabla final de resultados")
-    st.dataframe(final_table.style.format({
-        "RMSE GBM": "{:.4f}",
-        "RMSE Heston": "{:.4f}",
-        "RMSE Merton": "{:.4f}",
-        "Precio actual": "US$ {:,.2f}",
-        "Precio esperado P50": "US$ {:,.2f}",
-        "Rango inferior P5": "US$ {:,.2f}",
-        "Rango superior P95": "US$ {:,.2f}",
-        "Valorización esperada %": "{:.2f}%",
-        "Amplitud rango %": "{:.2f}%",
-    }), use_container_width=True)
-
-    c1, c2 = st.columns(2)
-    with c1:
-        st.download_button("Descargar tabla RMSE CSV", data=to_csv_bytes(rmse_df), file_name="tabla_rmse.csv", mime="text/csv")
-    with c2:
-        st.download_button("Descargar tabla proyección CSV", data=to_csv_bytes(final_table), file_name="tabla_proyeccion.csv", mime="text/csv")
-
-    st.header("4. Proyección a un mes")
-    st.plotly_chart(make_projection_chart(projection_df), use_container_width=True)
-
+    st.header("3. Simulaciones de precios para GBM, Heston y Saltos de Merton")
     selected_ticker = st.selectbox("Selecciona una acción para ver simulaciones", tickers)
     selected_phase = st.radio("Tipo de visualización", ["Backtesting", "Proyección"], horizontal=True)
 
@@ -648,7 +741,39 @@ def main() -> None:
                     use_container_width=True,
                 )
 
-    st.header("5. Decisión de inversión")
+    st.header("4. Tabla de RMSE por acción y por modelo")
+    st.dataframe(rmse_df.style.format({"RMSE": "{:.4f}", "RMSE % precio": "{:.2f}%"}), use_container_width=True)
+    st.plotly_chart(make_rmse_chart(rmse_df), use_container_width=True)
+
+    st.header("5. Identificación del modelo ganador para cada acción")
+    winner_cols = ["Acción", "Modelo ganador", "RMSE ganador", "RMSE ganador %"]
+    st.dataframe(projection_df[winner_cols].style.format({
+        "RMSE ganador": "{:.4f}",
+        "RMSE ganador %": "{:.2f}%",
+    }), use_container_width=True)
+
+    st.header("6. Proyección a un mes con rango inferior, precio esperado y rango superior")
+    st.plotly_chart(make_projection_chart(projection_df), use_container_width=True)
+    final_display = final_table.drop(columns=["Comentario ejecutivo de riesgo"], errors="ignore")
+    st.dataframe(final_display.style.format({
+        "RMSE GBM": "{:.4f}",
+        "RMSE Heston": "{:.4f}",
+        "RMSE Merton": "{:.4f}",
+        "Precio actual": "USD {:,.2f}",
+        "Precio esperado P50": "USD {:,.2f}",
+        "Rango inferior P5": "USD {:,.2f}",
+        "Rango superior P95": "USD {:,.2f}",
+        "Valorización esperada %": "{:.2f}%",
+        "Amplitud rango %": "{:.2f}%",
+    }), use_container_width=True)
+
+    c1, c2 = st.columns(2)
+    with c1:
+        st.download_button("Descargar tabla RMSE CSV", data=to_csv_bytes(rmse_df), file_name="tabla_rmse.csv", mime="text/csv")
+    with c2:
+        st.download_button("Descargar tabla proyección CSV", data=to_csv_bytes(final_table), file_name="tabla_proyeccion.csv", mime="text/csv")
+
+    st.header("7. Recomendación final para el cliente")
     allocation_df = render_recommendation(projection_df)
     st.download_button(
         "Descargar asignación sugerida CSV",

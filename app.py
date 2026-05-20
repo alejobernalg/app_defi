@@ -8,8 +8,9 @@ y proyecta rangos de precio a un mes con percentiles P5, P50 y P95.
 
 from __future__ import annotations
 
-import io
 from dataclasses import dataclass
+from html import escape
+from math import comb
 from typing import Callable, Dict, List, Tuple
 
 import numpy as np
@@ -27,6 +28,33 @@ DEFAULT_FORECAST_DAYS = 21
 DEFAULT_N_SIMS = 1000
 DEFAULT_SEED = 2026
 MODEL_NAMES = ["GBM", "Heston", "Merton"]
+REAL_OPTIONS_INITIAL_INVESTMENT = 100_000.0
+REAL_OPTIONS_ADDITIONAL_INVESTMENT = 50_000.0
+REAL_OPTIONS_HORIZON_MONTHS = 4
+DEFAULT_ANNUAL_DISCOUNT_RATE = 0.045
+ABANDON_THRESHOLD = 0.82
+REDUCE_THRESHOLD = 0.94
+TEXT_COLOR = "#111827"
+MUTED_TEXT = "#64748b"
+GRID_COLOR = "#e5e7eb"
+CHART_PALETTE = ["#2563eb", "#059669", "#d97706", "#7c3aed", "#dc2626", "#0891b2"]
+MODEL_COLORS = {
+    "GBM": "#2563eb",
+    "Heston": "#059669",
+    "Merton": "#d97706",
+}
+PLOTLY_CONFIG = {
+    "displaylogo": False,
+    "modeBarButtonsToRemove": ["lasso2d", "select2d"],
+    "responsive": True,
+}
+DECISION_COLORS = {
+    "Expandir inversión": "#059669",
+    "Mantener inversión": "#2563eb",
+    "Modificar estrategia": "#d97706",
+    "Reducir posición": "#7c3aed",
+    "Abandonar proyecto": "#dc2626",
+}
 
 SECTOR_MAP = {
     "AAPL": "Tecnología",
@@ -281,6 +309,243 @@ def usd_fmt(x: float) -> str:
     return f"USD {x:,.2f}"
 
 
+def inject_global_styles() -> None:
+    st.markdown(
+        """
+        <style>
+            :root {
+                --ink: #111827;
+                --muted: #64748b;
+                --line: #dbe3ef;
+                --soft: #f8fafc;
+                --accent: #2563eb;
+            }
+
+            .block-container {
+                max-width: 1280px;
+                padding-top: 2rem;
+                padding-bottom: 3rem;
+            }
+
+            [data-testid="stSidebar"] {
+                background: #f8fafc;
+                border-right: 1px solid var(--line);
+            }
+
+            [data-testid="stSidebar"] h2,
+            [data-testid="stSidebar"] h3 {
+                color: var(--ink);
+            }
+
+            h1 {
+                color: var(--ink);
+                font-size: clamp(2rem, 4vw, 3.2rem);
+                line-height: 1.05;
+                letter-spacing: 0;
+                margin-bottom: 0.35rem;
+            }
+
+            h2 {
+                color: var(--ink);
+                font-size: 1.35rem;
+                letter-spacing: 0;
+                margin-top: 2.2rem;
+                padding-top: 1rem;
+                border-top: 1px solid #e5e7eb;
+            }
+
+            h3 {
+                color: var(--ink);
+                font-size: 1.08rem;
+                letter-spacing: 0;
+            }
+
+            p, li, label, [data-testid="stMarkdownContainer"] {
+                color: #1f2937;
+            }
+
+            [data-testid="stCaptionContainer"] {
+                color: var(--muted);
+            }
+
+            [data-testid="stMetric"] {
+                background: #ffffff;
+                border: 1px solid var(--line);
+                border-radius: 8px;
+                padding: 0.9rem 1rem;
+                min-height: 105px;
+            }
+
+            [data-testid="stMetricLabel"] {
+                color: var(--muted);
+                font-weight: 600;
+            }
+
+            [data-testid="stMetricValue"] {
+                color: var(--ink);
+                font-weight: 700;
+            }
+
+            .ticker-card {
+                background: #ffffff;
+                border: 1px solid var(--line);
+                border-radius: 8px;
+                padding: 1rem 1.1rem;
+                min-height: 118px;
+            }
+
+            .ticker-card__label {
+                color: var(--muted);
+                font-size: 0.82rem;
+                font-weight: 700;
+                margin-bottom: 0.35rem;
+                text-transform: uppercase;
+            }
+
+            .ticker-card__symbol {
+                color: var(--ink);
+                font-size: 2.05rem;
+                font-weight: 800;
+                line-height: 1.05;
+                margin-bottom: 0.3rem;
+            }
+
+            .ticker-card__sector {
+                color: var(--muted);
+                font-size: 0.95rem;
+                font-weight: 600;
+            }
+
+            .stTabs [data-baseweb="tab-list"] {
+                gap: 0.25rem;
+                border-bottom: 1px solid #e5e7eb;
+            }
+
+            .stTabs [data-baseweb="tab"] {
+                border-radius: 6px 6px 0 0;
+                padding: 0.55rem 0.9rem;
+            }
+
+            .stButton > button,
+            .stDownloadButton > button {
+                border-radius: 6px;
+                font-weight: 700;
+                min-height: 2.5rem;
+            }
+
+            [data-testid="stDataFrame"] {
+                border: 1px solid var(--line);
+                border-radius: 8px;
+                overflow: hidden;
+            }
+
+            div[data-testid="stAlert"] {
+                border-radius: 8px;
+                border-color: var(--line);
+            }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def color_map_for(labels: List[str]) -> Dict[str, str]:
+    return {label: CHART_PALETTE[i % len(CHART_PALETTE)] for i, label in enumerate(labels)}
+
+
+def apply_chart_style(
+    fig: go.Figure,
+    title: str,
+    xaxis_title: str,
+    yaxis_title: str,
+    height: int = 430,
+    show_legend: bool = False,
+) -> go.Figure:
+    fig.update_layout(
+        template="plotly_white",
+        colorway=CHART_PALETTE,
+        title=dict(text=title, x=0, xanchor="left", font=dict(size=19, color=TEXT_COLOR)),
+        font=dict(family="Arial, sans-serif", size=13, color=TEXT_COLOR),
+        height=height,
+        margin=dict(l=24, r=24, t=64, b=54),
+        plot_bgcolor="#ffffff",
+        paper_bgcolor="#ffffff",
+        hovermode="closest",
+        legend=dict(
+            orientation="h",
+            yanchor="bottom",
+            y=1.02,
+            xanchor="right",
+            x=1,
+            title_text=None,
+            bgcolor="rgba(255,255,255,0)",
+            font=dict(size=12, color=MUTED_TEXT),
+        ),
+        showlegend=show_legend,
+    )
+    fig.update_xaxes(
+        title_text=xaxis_title,
+        showgrid=False,
+        linecolor=GRID_COLOR,
+        tickfont=dict(color=MUTED_TEXT),
+        title_font=dict(color=MUTED_TEXT),
+        ticks="outside",
+    )
+    fig.update_yaxes(
+        title_text=yaxis_title,
+        showgrid=True,
+        gridcolor=GRID_COLOR,
+        zerolinecolor=GRID_COLOR,
+        linecolor=GRID_COLOR,
+        tickfont=dict(color=MUTED_TEXT),
+        title_font=dict(color=MUTED_TEXT),
+        ticks="outside",
+    )
+    return fig
+
+
+def render_plotly(fig: go.Figure) -> None:
+    st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+
+
+def render_overview_metrics(prices: pd.DataFrame, projection_df: pd.DataFrame, rmse_df: pd.DataFrame) -> None:
+    allocation = score_allocation(projection_df)
+    most_attractive = allocation.iloc[0] if not allocation.empty else None
+    best_rmse = rmse_df.sort_values("RMSE").iloc[0] if not rmse_df.empty else None
+    last_date = pd.to_datetime(prices.index.max()).strftime("%d %b %Y")
+    avg_expected = float(projection_df["Valorización esperada %"].mean()) if not projection_df.empty else 0.0
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Última fecha", last_date)
+    c2.metric(
+        "Acción líder",
+        most_attractive["Acción"] if most_attractive is not None else "N/D",
+        f"{most_attractive['Asignación sugerida %']:.2f}%" if most_attractive is not None else None,
+    )
+    c3.metric(
+        "Mejor RMSE",
+        f"{best_rmse['RMSE']:.2f}" if best_rmse is not None else "N/D",
+        f"{best_rmse['Acción']} - {best_rmse['Modelo']}" if best_rmse is not None else None,
+    )
+    c4.metric("Valorización media", f"{avg_expected:.2f}%")
+
+
+def render_selected_tickers(tickers: List[str]) -> None:
+    cols = st.columns(len(tickers))
+    for i, (col, ticker) in enumerate(zip(cols, tickers), start=1):
+        sector = SECTOR_MAP.get(ticker, "Sector por justificar")
+        col.markdown(
+            f"""
+            <div class="ticker-card">
+                <div class="ticker-card__label">Acción {i}</div>
+                <div class="ticker-card__symbol">{escape(ticker)}</div>
+                <div class="ticker-card__sector">{escape(sector)}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+
 def render_risk_comments(df: pd.DataFrame) -> None:
     st.markdown("**Comentarios ejecutivos de riesgo**")
     for _, row in df[["Acción", "Comentario ejecutivo de riesgo"]].iterrows():
@@ -460,24 +725,266 @@ def score_allocation(projection_df: pd.DataFrame) -> pd.DataFrame:
     return df.sort_values("Asignación sugerida %", ascending=False)
 
 
+def normalize_period_return(period_return: float, period_months: float) -> float:
+    safe_return = max(float(period_return), -0.95)
+    return float((1 + safe_return) ** (1 / period_months) - 1)
+
+
+def scenario_label(month: int, up_moves: int) -> str:
+    if month == 0:
+        return "Inicio"
+    if up_moves == month:
+        return "Alcista"
+    if up_moves == 0:
+        return "Bajista"
+    if up_moves > month / 2:
+        return "Alcista moderado"
+    if up_moves < month / 2:
+        return "Bajista moderado"
+    return "Intermedio"
+
+
+def real_option_decision(
+    month: int,
+    value_ratio: float,
+    intrinsic_value: float,
+    wait_value: float,
+    should_exercise: bool,
+) -> str:
+    if should_exercise and intrinsic_value > 0:
+        return "Expandir inversión"
+    if value_ratio <= ABANDON_THRESHOLD:
+        return "Abandonar proyecto"
+    if value_ratio <= REDUCE_THRESHOLD:
+        return "Reducir posición"
+    if month > 0 and value_ratio < 1.03 and wait_value >= intrinsic_value:
+        return "Modificar estrategia"
+    return "Mantener inversión"
+
+
+def real_option_rationale(
+    decision: str,
+    value_ratio: float,
+    intrinsic_value: float,
+    wait_value: float,
+    option_value: float,
+) -> str:
+    if decision == "Expandir inversión":
+        return (
+            "El valor incremental de escalar la estrategia supera el costo de los USD 50.000 "
+            "y el ejercicio domina a esperar nueva información."
+        )
+    if decision == "Mantener inversión":
+        return (
+            "La posición conserva creación de valor; conviene mantener exposición y preservar "
+            f"la flexibilidad, valorada en {usd_fmt(option_value)}."
+        )
+    if decision == "Modificar estrategia":
+        return (
+            "El nodo está cerca del punto de equilibrio; la opción de esperar vale "
+            f"{usd_fmt(wait_value)}, por lo que conviene rebalancear antes de comprometer más capital."
+        )
+    if decision == "Reducir posición":
+        return (
+            f"El valor cae a {value_ratio:.1%} del capital inicial; se recomienda bajar exposición "
+            "y conservar liquidez para evitar que el riesgo absorba la flexibilidad."
+        )
+    return (
+        f"El valor cae por debajo de {ABANDON_THRESHOLD:.0%} del capital inicial; la prioridad "
+        "financiera es proteger capital y no ejercer la expansión."
+    )
+
+
+def build_real_options_analysis(
+    projection_df: pd.DataFrame,
+    forecast_days: int,
+    annual_discount_rate: float,
+) -> Tuple[pd.DataFrame, Dict[str, float | str | None]]:
+    allocation = score_allocation(projection_df)
+    if allocation.empty:
+        return pd.DataFrame(), {}
+
+    weights = allocation.set_index("Acción")["Asignación sugerida %"] / 100
+    aligned = projection_df.set_index("Acción").loc[weights.index]
+    period_months = max(forecast_days / 21, 0.25)
+
+    p5_return = aligned["Rango inferior P5"] / aligned["Precio actual"] - 1
+    p50_return = aligned["Precio esperado P50"] / aligned["Precio actual"] - 1
+    p95_return = aligned["Rango superior P95"] / aligned["Precio actual"] - 1
+
+    portfolio_p5 = float((weights * p5_return).sum())
+    portfolio_p50 = float((weights * p50_return).sum())
+    portfolio_p95 = float((weights * p95_return).sum())
+
+    monthly_p5 = normalize_period_return(portfolio_p5, period_months)
+    monthly_expected = normalize_period_return(portfolio_p50, period_months)
+    monthly_p95 = normalize_period_return(portfolio_p95, period_months)
+    monthly_volatility = max((monthly_p95 - monthly_p5) / (2 * 1.645), 0.01)
+
+    up_factor = float(np.exp(monthly_volatility))
+    down_factor = float(np.exp(-monthly_volatility))
+    monthly_discount_rate = float((1 + annual_discount_rate) ** (1 / 12) - 1)
+
+    denominator = up_factor - down_factor
+    if abs(denominator) < 1e-10:
+        risk_neutral_probability = 0.50
+        scenario_probability = 0.50
+    else:
+        risk_neutral_probability = float(np.clip(((1 + monthly_discount_rate) - down_factor) / denominator, 0.01, 0.99))
+        scenario_probability = float(np.clip(((1 + monthly_expected) - down_factor) / denominator, 0.01, 0.99))
+
+    months = REAL_OPTIONS_HORIZON_MONTHS
+    initial = REAL_OPTIONS_INITIAL_INVESTMENT
+    additional = REAL_OPTIONS_ADDITIONAL_INVESTMENT
+    expansion_scale = additional / initial
+
+    values = [
+        [initial * (up_factor**j) * (down_factor ** (t - j)) for j in range(t + 1)]
+        for t in range(months + 1)
+    ]
+    option_values = [[0.0 for _ in range(t + 1)] for t in range(months + 1)]
+    wait_values = [[0.0 for _ in range(t + 1)] for t in range(months + 1)]
+    exercise_flags = [[False for _ in range(t + 1)] for t in range(months + 1)]
+
+    for j, base_value in enumerate(values[months]):
+        intrinsic = max(expansion_scale * base_value - additional, 0)
+        option_values[months][j] = intrinsic
+        exercise_flags[months][j] = intrinsic > 0
+
+    for t in range(months - 1, -1, -1):
+        for j, base_value in enumerate(values[t]):
+            intrinsic = max(expansion_scale * base_value - additional, 0)
+            wait_value = (
+                risk_neutral_probability * option_values[t + 1][j + 1]
+                + (1 - risk_neutral_probability) * option_values[t + 1][j]
+            ) / (1 + monthly_discount_rate)
+            wait_values[t][j] = wait_value
+            option_values[t][j] = max(intrinsic, wait_value)
+            exercise_flags[t][j] = intrinsic > 0 and intrinsic >= wait_value
+
+    records = []
+    for t in range(months + 1):
+        for j, base_value in enumerate(values[t]):
+            incremental_value = expansion_scale * base_value
+            intrinsic = max(incremental_value - additional, 0)
+            wait_value = wait_values[t][j]
+            option_value = option_values[t][j]
+            value_ratio = base_value / initial
+            decision = real_option_decision(t, value_ratio, intrinsic, wait_value, exercise_flags[t][j])
+            probability = comb(t, j) * (scenario_probability**j) * ((1 - scenario_probability) ** (t - j))
+
+            records.append(
+                {
+                    "Mes": t,
+                    "Movimientos al alza": j,
+                    "Escenario": scenario_label(t, j),
+                    "Valor inversión base": float(base_value),
+                    "Retorno acumulado %": float((value_ratio - 1) * 100),
+                    "Valor incremental expansión": float(incremental_value),
+                    "Costo expansión": additional,
+                    "Valor intrínseco expansión": float(intrinsic),
+                    "Valor de esperar": float(wait_value),
+                    "Valor opción expansión": float(option_value),
+                    "Probabilidad escenario %": float(probability * 100),
+                    "Decisión sugerida": decision,
+                    "Justificación financiera": real_option_rationale(
+                        decision,
+                        value_ratio,
+                        intrinsic,
+                        wait_value,
+                        option_value,
+                    ),
+                }
+            )
+
+    tree_df = pd.DataFrame(records)
+    exercise_nodes = tree_df[tree_df["Decisión sugerida"] == "Expandir inversión"]
+    retreat_nodes = tree_df[tree_df["Decisión sugerida"].isin(["Reducir posición", "Abandonar proyecto"])]
+    expansion_trigger = float(exercise_nodes["Valor inversión base"].min()) if not exercise_nodes.empty else None
+    first_exercise_month = int(exercise_nodes["Mes"].min()) if not exercise_nodes.empty else None
+
+    summary: Dict[str, float | str | None] = {
+        "Retorno mensual esperado %": monthly_expected * 100,
+        "Volatilidad mensual implícita %": monthly_volatility * 100,
+        "Factor alcista": up_factor,
+        "Factor bajista": down_factor,
+        "Probabilidad neutral al riesgo %": risk_neutral_probability * 100,
+        "Probabilidad escenario alcista %": scenario_probability * 100,
+        "Tasa mensual de descuento %": monthly_discount_rate * 100,
+        "Valor opción expansión": option_values[0][0],
+        "Valor estratégico total": initial + option_values[0][0],
+        "Umbral mínimo de expansión": expansion_trigger,
+        "Primer mes de expansión": first_exercise_month,
+        "Nodos defensivos": int(len(retreat_nodes)),
+    }
+    return tree_df, summary
+
+
 def make_price_chart(prices: pd.DataFrame, tickers: List[str]) -> go.Figure:
-    df = prices[tickers].dropna(how="all").reset_index().melt(id_vars=prices.index.name or "Date", var_name="Acción", value_name="Precio")
-    date_col = df.columns[0]
-    fig = px.line(df, x=date_col, y="Precio", color="Acción", title="Precio histórico de cierre ajustado")
-    fig.update_layout(legend_title_text="Acción", yaxis_title="Precio", xaxis_title="Fecha")
-    return fig
+    historical = prices[tickers].dropna(how="all").rename_axis("Fecha").reset_index()
+    df = historical.melt(id_vars="Fecha", var_name="Acción", value_name="Precio").dropna()
+    fig = px.line(
+        df,
+        x="Fecha",
+        y="Precio",
+        color="Acción",
+        color_discrete_map=color_map_for(tickers),
+    )
+    fig.update_traces(
+        line=dict(width=2.6),
+        hovertemplate="<b>%{fullData.name}</b><br>%{x|%d %b %Y}<br>Precio: USD %{y:,.2f}<extra></extra>",
+    )
+    fig.update_yaxes(tickprefix="USD ", separatethousands=True)
+    return apply_chart_style(fig, "Precio histórico de cierre ajustado", "Fecha", "Precio")
 
 
 def make_returns_chart(serie: pd.Series, ticker: str) -> go.Figure:
-    returns = log_returns(serie).reset_index()
+    returns = log_returns(serie).rename("Retorno logarítmico").reset_index()
     returns.columns = ["Fecha", "Retorno logarítmico"]
-    fig = px.line(returns, x="Fecha", y="Retorno logarítmico", title=f"Retornos logarítmicos diarios - {ticker}")
-    fig.update_layout(yaxis_tickformat=".2%", xaxis_title="Fecha")
-    return fig
+    colors = np.where(returns["Retorno logarítmico"] >= 0, "#059669", "#dc2626")
+    fig = go.Figure(
+        go.Bar(
+            x=returns["Fecha"],
+            y=returns["Retorno logarítmico"],
+            marker=dict(color=colors, line=dict(width=0)),
+            name="Retorno diario",
+            hovertemplate="%{x|%d %b %Y}<br>Retorno: %{y:.2%}<extra></extra>",
+        )
+    )
+    fig.add_hline(y=0, line_width=1.2, line_color=GRID_COLOR)
+    fig.update_yaxes(tickformat=".1%")
+    return apply_chart_style(fig, f"Retornos logarítmicos diarios - {ticker}", "Fecha", "Retorno", height=360, show_legend=False)
 
 
 def make_simulation_chart(paths: pd.DataFrame, title: str, observed: pd.Series | None = None, max_paths: int = 80) -> go.Figure:
     fig = go.Figure()
+    p5 = paths.quantile(0.05, axis=1)
+    p50 = paths.quantile(0.50, axis=1)
+    p95 = paths.quantile(0.95, axis=1)
+
+    fig.add_trace(
+        go.Scatter(
+            x=paths.index,
+            y=p95,
+            mode="lines",
+            line=dict(width=0),
+            hoverinfo="skip",
+            showlegend=False,
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=paths.index,
+            y=p5,
+            mode="lines",
+            fill="tonexty",
+            fillcolor="rgba(37, 99, 235, 0.16)",
+            line=dict(width=0),
+            name="Rango P5-P95",
+            hovertemplate="P5-P95<extra></extra>",
+        )
+    )
+
     cols = list(paths.columns[: min(max_paths, paths.shape[1])])
     for col in cols:
         fig.add_trace(
@@ -485,27 +992,71 @@ def make_simulation_chart(paths: pd.DataFrame, title: str, observed: pd.Series |
                 x=paths.index,
                 y=paths[col],
                 mode="lines",
-                line=dict(width=0.7),
-                opacity=0.18,
+                line=dict(width=0.65, color="rgba(100, 116, 139, 0.28)"),
                 showlegend=False,
                 hoverinfo="skip",
             )
         )
 
     mean_path = paths.mean(axis=1)
-    fig.add_trace(go.Scatter(x=paths.index, y=mean_path, mode="lines", name="Promedio simulado", line=dict(width=3)))
+    fig.add_trace(
+        go.Scatter(
+            x=paths.index,
+            y=p50,
+            mode="lines",
+            name="Mediana simulada",
+            line=dict(width=2.4, color="#2563eb", dash="dot"),
+            hovertemplate="Mediana: USD %{y:,.2f}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=paths.index,
+            y=mean_path,
+            mode="lines",
+            name="Promedio simulado",
+            line=dict(width=3, color="#111827"),
+            hovertemplate="Promedio: USD %{y:,.2f}<extra></extra>",
+        )
+    )
 
     if observed is not None:
-        fig.add_trace(go.Scatter(x=observed.index, y=observed.values, mode="lines+markers", name="Precio observado"))
+        fig.add_trace(
+            go.Scatter(
+                x=observed.index,
+                y=observed.values,
+                mode="lines+markers",
+                name="Precio observado",
+                line=dict(width=2.4, color="#d97706"),
+                marker=dict(size=5, color="#d97706"),
+                hovertemplate="Observado: USD %{y:,.2f}<extra></extra>",
+            )
+        )
 
-    fig.update_layout(title=title, xaxis_title="Día / Fecha", yaxis_title="Precio", legend_title_text="Serie")
-    return fig
+    fig.update_yaxes(tickprefix="USD ", separatethousands=True)
+    return apply_chart_style(fig, title, "Día / Fecha", "Precio", height=460)
 
 
 def make_rmse_chart(rmse_df: pd.DataFrame) -> go.Figure:
-    fig = px.bar(rmse_df, x="Acción", y="RMSE", color="Modelo", barmode="group", title="Comparación de RMSE por acción y modelo")
-    fig.update_layout(yaxis_title="RMSE", xaxis_title="Acción")
-    return fig
+    ordered = rmse_df.sort_values(["Acción", "RMSE"]).copy()
+    fig = px.bar(
+        ordered,
+        x="Acción",
+        y="RMSE",
+        color="Modelo",
+        barmode="group",
+        text="RMSE",
+        color_discrete_map=MODEL_COLORS,
+        hover_data={"RMSE": ":.4f", "RMSE % precio": ":.2f"},
+    )
+    fig.update_traces(
+        texttemplate="%{text:.2f}",
+        textposition="outside",
+        marker_line_width=0,
+        hovertemplate="<b>%{x}</b><br>%{fullData.name}<br>RMSE: %{y:.4f}<extra></extra>",
+    )
+    fig.update_yaxes(rangemode="tozero")
+    return apply_chart_style(fig, "Comparación de RMSE por acción y modelo", "Acción", "RMSE", height=430)
 
 
 def make_projection_chart(projection_df: pd.DataFrame) -> go.Figure:
@@ -513,25 +1064,244 @@ def make_projection_chart(projection_df: pd.DataFrame) -> go.Figure:
     if projection_df.empty:
         return fig
 
+    ordered = projection_df.sort_values("Valorización esperada %", ascending=True).copy()
+    y_labels = ordered["Acción"].tolist()
+    range_color = np.where(ordered["Valorización esperada %"] >= 0, "#059669", "#dc2626")
+    x_min = float(ordered["Rango inferior P5"].min())
+    x_max = float(ordered["Rango superior P95"].max())
+    x_padding = max((x_max - x_min) * 0.12, 1.0)
+    label_text = [
+        f"{row['Valorización esperada %']:+.2f}%"
+        for _, row in ordered.iterrows()
+    ]
+
+    for i, row in ordered.reset_index(drop=True).iterrows():
+        fig.add_trace(
+            go.Scatter(
+                x=[row["Rango inferior P5"], row["Rango superior P95"]],
+                y=[row["Acción"], row["Acción"]],
+                mode="lines",
+                name="Rango P5-P95" if i == 0 else None,
+                line=dict(color=range_color[i], width=16),
+                opacity=0.30,
+                showlegend=i == 0,
+                hoverinfo="skip",
+            )
+        )
+
     fig.add_trace(
-        go.Bar(
-            x=projection_df["Acción"],
-            y=projection_df["Precio esperado P50"],
+        go.Scatter(
+            x=ordered["Rango inferior P5"],
+            y=ordered["Acción"],
+            mode="markers",
+            name="P5 / P95",
+            marker=dict(size=8, color="#ffffff", line=dict(color="#64748b", width=1.6)),
+            hovertemplate="<b>%{y}</b><br>P5: USD %{x:,.2f}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=ordered["Rango superior P95"],
+            y=ordered["Acción"],
+            mode="markers",
+            name="P95",
+            marker=dict(size=8, color="#ffffff", line=dict(color="#64748b", width=1.6)),
+            hovertemplate="<b>%{y}</b><br>P95: USD %{x:,.2f}<extra></extra>",
+            showlegend=False,
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=ordered["Precio actual"],
+            y=ordered["Acción"],
+            mode="markers",
+            name="Precio actual",
+            marker=dict(size=12, color="#111827", symbol="diamond"),
+            hovertemplate="<b>%{y}</b><br>Actual: USD %{x:,.2f}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=ordered["Precio esperado P50"],
+            y=ordered["Acción"],
+            mode="markers+text",
             name="Precio esperado P50",
-            error_y=dict(
-                type="data",
-                symmetric=False,
-                array=projection_df["Rango superior P95"] - projection_df["Precio esperado P50"],
-                arrayminus=projection_df["Precio esperado P50"] - projection_df["Rango inferior P5"],
+            marker=dict(size=15, color="#2563eb", line=dict(color="#ffffff", width=2.2)),
+            text=label_text,
+            textposition="middle right",
+            customdata=np.stack(
+                [
+                    ordered["Rango inferior P5"],
+                    ordered["Rango superior P95"],
+                    ordered["Valorización esperada %"],
+                ],
+                axis=-1,
+            ),
+            hovertemplate=(
+                "<b>%{y}</b><br>"
+                "P5: USD %{customdata[0]:,.2f}<br>"
+                "P50: USD %{x:,.2f}<br>"
+                "P95: USD %{customdata[1]:,.2f}<br>"
+                "Valorización: %{customdata[2]:+.2f}%<extra></extra>"
             ),
         )
     )
-    fig.update_layout(title="Rango proyectado a un mes: P5 - P50 - P95", xaxis_title="Acción", yaxis_title="Precio")
+
+    fig.update_xaxes(tickprefix="USD ", separatethousands=True, range=[x_min - x_padding, x_max + x_padding])
+    fig.update_yaxes(categoryorder="array", categoryarray=y_labels)
+    return apply_chart_style(fig, "Proyección a un mes: rango esperado por acción", "Precio", "Acción", height=430)
+
+
+def make_real_options_tree_chart(tree_df: pd.DataFrame) -> go.Figure:
+    fig = go.Figure()
+    if tree_df.empty:
+        return fig
+
+    lookup = {
+        (int(row["Mes"]), int(row["Movimientos al alza"])): row
+        for _, row in tree_df.iterrows()
+    }
+    max_month = int(tree_df["Mes"].max())
+
+    for month in range(max_month):
+        for up_moves in range(month + 1):
+            current = lookup[(month, up_moves)]
+            down_node = lookup[(month + 1, up_moves)]
+            up_node = lookup[(month + 1, up_moves + 1)]
+            for next_node in [down_node, up_node]:
+                fig.add_trace(
+                    go.Scatter(
+                        x=[current["Mes"], next_node["Mes"]],
+                        y=[current["Valor inversión base"], next_node["Valor inversión base"]],
+                        mode="lines",
+                        line=dict(color="rgba(148, 163, 184, 0.45)", width=1.2),
+                        hoverinfo="skip",
+                        showlegend=False,
+                    )
+                )
+
+    for decision, df_decision in tree_df.groupby("Decisión sugerida", sort=False):
+        color = DECISION_COLORS.get(decision, "#64748b")
+        fig.add_trace(
+            go.Scatter(
+                x=df_decision["Mes"],
+                y=df_decision["Valor inversión base"],
+                mode="markers+text",
+                name=decision,
+                marker=dict(size=15, color=color, line=dict(color="#ffffff", width=2)),
+                text=df_decision["Escenario"],
+                textposition="top center",
+                customdata=np.stack(
+                    [
+                        df_decision["Valor opción expansión"],
+                        df_decision["Valor intrínseco expansión"],
+                        df_decision["Valor de esperar"],
+                        df_decision["Probabilidad escenario %"],
+                    ],
+                    axis=-1,
+                ),
+                hovertemplate=(
+                    "<b>Mes %{x} - %{text}</b><br>"
+                    "Valor base: USD %{y:,.2f}<br>"
+                    "Opción expansión: USD %{customdata[0]:,.2f}<br>"
+                    "Valor intrínseco: USD %{customdata[1]:,.2f}<br>"
+                    "Valor de esperar: USD %{customdata[2]:,.2f}<br>"
+                    "Probabilidad escenario: %{customdata[3]:.2f}%<extra></extra>"
+                ),
+            )
+        )
+
+    fig.update_xaxes(dtick=1)
+    fig.update_yaxes(tickprefix="USD ", separatethousands=True)
+    fig = apply_chart_style(
+        fig,
+        "Árbol binomial mensual de opciones reales",
+        "Mes",
+        "Valor de la inversión base",
+        height=520,
+        show_legend=False,
+    )
+    fig.update_layout(hovermode="closest")
     return fig
 
 
 def to_csv_bytes(df: pd.DataFrame) -> bytes:
     return df.to_csv(index=False).encode("utf-8-sig")
+
+
+def render_real_options_strategy(
+    projection_df: pd.DataFrame,
+    forecast_days: int,
+    annual_discount_rate: float,
+) -> pd.DataFrame:
+    tree_df, summary = build_real_options_analysis(projection_df, forecast_days, annual_discount_rate)
+    if tree_df.empty:
+        st.warning("No hay información suficiente para construir el árbol binomial de opciones reales.")
+        return tree_df
+
+    option_value = float(summary["Valor opción expansión"])
+    strategic_value = float(summary["Valor estratégico total"])
+    expansion_trigger = summary["Umbral mínimo de expansión"]
+    first_exercise_month = summary["Primer mes de expansión"]
+
+    st.write(
+        "El árbol valora la flexibilidad gerencial de invertir USD 50.000 adicionales como una opción real de expansión. "
+        "La inversión base de USD 100.000 sigue la estrategia recomendada por la app, y cada mes se decide si conviene "
+        "mantener, expandir, modificar, reducir o abandonar según el valor creado frente al costo de capital."
+    )
+
+    c1, c2 = st.columns(2)
+    c1.metric("Inversión inicial", usd_fmt(REAL_OPTIONS_INITIAL_INVESTMENT))
+    c2.metric("Opción de expansión", usd_fmt(REAL_OPTIONS_ADDITIONAL_INVESTMENT), f"valor {usd_fmt(option_value)}")
+
+    st.markdown("**Estrategia financiera sugerida**")
+    if expansion_trigger is None:
+        st.info(
+            "Con los escenarios actuales no conviene ejercer la expansión dentro del árbol de cuatro meses. "
+            "La gerencia debería conservar la opción, esperar nueva información mensual y usar los USD 50.000 "
+            "solo si el valor base de la estrategia supera claramente el punto de equilibrio de expansión."
+        )
+    else:
+        st.success(
+            f"Ejercer la expansión se vuelve atractivo desde el mes {first_exercise_month}, "
+            f"cuando el valor de la inversión base alcanza al menos {usd_fmt(float(expansion_trigger))}. "
+            "En esos nodos, el valor incremental de escalar la estrategia supera el costo de los USD 50.000 "
+            "y esperar deja de crear más valor que invertir."
+        )
+
+    st.markdown(
+        f"- **Esperar nueva información:** conviene cuando el valor de esperar supera el valor intrínseco de expandir; "
+        f"esa espera tiene un valor inicial de {usd_fmt(option_value)}.\n"
+        f"- **Modificar o reducir:** se activa en nodos cercanos o inferiores al punto de equilibrio, porque la prioridad "
+        f"pasa a ser rebalancear, preservar liquidez y no aumentar riesgo con capital adicional.\n"
+        f"- **Abandonar:** se justifica cuando el valor cae por debajo de {ABANDON_THRESHOLD:.0%} del capital inicial; "
+        f"en ese caso, seguir invirtiendo destruiría flexibilidad y capital."
+    )
+
+    render_plotly(make_real_options_tree_chart(tree_df))
+
+    display_cols = [
+        "Mes",
+        "Escenario",
+        "Valor inversión base",
+        "Retorno acumulado %",
+        "Valor opción expansión",
+        "Valor de esperar",
+        "Decisión sugerida",
+        "Justificación financiera",
+    ]
+    st.dataframe(
+        tree_df[display_cols].style.format(
+            {
+                "Valor inversión base": "USD {:,.2f}",
+                "Retorno acumulado %": "{:.2f}%",
+                "Valor opción expansión": "USD {:,.2f}",
+                "Valor de esperar": "USD {:,.2f}",
+            }
+        ),
+        width="stretch",
+    )
+    return tree_df
 
 
 def render_recommendation(projection_df: pd.DataFrame) -> pd.DataFrame:
@@ -573,7 +1343,7 @@ def render_recommendation(projection_df: pd.DataFrame) -> pd.DataFrame:
         "Rango inferior P5": "USD {:,.2f}",
         "Rango superior P95": "USD {:,.2f}",
         "Valorización esperada %": "{:.2f}%",
-    }), use_container_width=True)
+    }), width="stretch")
     render_risk_comments(alloc)
 
     st.markdown("**Puntos clave de la recomendación**")
@@ -595,7 +1365,7 @@ def render_recommendation(projection_df: pd.DataFrame) -> pd.DataFrame:
         "Valorización esperada %": "{:.2f}%",
         "Amplitud rango %": "{:.2f}%",
         "RMSE ganador %": "{:.2f}%",
-    }), use_container_width=True)
+    }), width="stretch")
 
     st.warning(
         "Esta recomendación no promete rentabilidades. Comunica escenarios simulados con base en datos históricos, "
@@ -617,12 +1387,13 @@ def render_recommendation(projection_df: pd.DataFrame) -> pd.DataFrame:
         "Amplitud rango %": "{:.2f}%",
         "RMSE ganador %": "{:.2f}%",
         "Asignación sugerida %": "{:.2f}%",
-    }), use_container_width=True)
+    }), width="stretch")
     return alloc
 
 
 def main() -> None:
     st.set_page_config(page_title="Predicción de acciones sin bola de cristal", layout="wide")
+    inject_global_styles()
 
     st.title("Predicción de acciones sin bola de cristal")
     st.caption("GBM vs. Heston vs. Saltos de Merton | Backtesting con RMSE | Proyección a 21 días bursátiles")
@@ -668,7 +1439,19 @@ def main() -> None:
             help="El análisis usa mínimo 1.000 trayectorias por modelo y acción.",
         )
         seed = st.number_input("Semilla aleatoria", min_value=1, value=DEFAULT_SEED, step=1)
-        st.button("Ejecutar análisis", type="primary")
+        st.divider()
+        st.subheader("Opciones reales")
+        st.caption("Inversión inicial USD 100.000 | expansión opcional USD 50.000 | horizonte 4 meses")
+        annual_discount_rate = st.number_input(
+            "Tasa anual de descuento",
+            min_value=0.0,
+            max_value=0.30,
+            value=DEFAULT_ANNUAL_DISCOUNT_RATE,
+            step=0.005,
+            format="%.3f",
+            help="Se usa para descontar el árbol binomial mensual de la opción de expansión.",
+        )
+        st.button("Actualizar análisis", type="primary", width="stretch")
 
     st.markdown(f"**Equipo:** {team_name}")
     tickers = normalize_tickers(ticker_text)
@@ -678,10 +1461,7 @@ def main() -> None:
         st.stop()
 
     st.subheader("Selección de las 4 acciones analizadas")
-    st.write(
-        "Acciones seleccionadas: "
-        + ", ".join([f"**{t}** ({SECTOR_MAP.get(t, 'sector por justificar')})" for t in tickers])
-    )
+    render_selected_tickers(tickers)
 
     try:
         with st.spinner("Descargando precios y ejecutando simulaciones..."):
@@ -702,15 +1482,15 @@ def main() -> None:
     final_table = build_final_table(rmse_df, projection_df)
 
     st.header("1. Gráfico histórico de precios")
-    st.plotly_chart(make_price_chart(prices, tickers), use_container_width=True)
+    render_plotly(make_price_chart(prices, tickers))
 
     st.header("2. Gráfico de retornos logarítmicos")
     tabs = st.tabs(tickers)
     for tab, ticker in zip(tabs, tickers):
         with tab:
-            st.plotly_chart(make_returns_chart(prices[ticker].dropna(), ticker), use_container_width=True)
+            render_plotly(make_returns_chart(prices[ticker].dropna(), ticker))
             st.write("Últimos precios disponibles")
-            st.dataframe(prices[[ticker]].tail(10), use_container_width=True)
+            st.dataframe(prices[[ticker]].tail(10), width="stretch")
 
     st.header("3. Simulaciones de precios para GBM, Heston y Saltos de Merton")
     selected_ticker = st.selectbox("Selecciona una acción para ver simulaciones", tickers)
@@ -721,39 +1501,37 @@ def main() -> None:
         sim_tabs = st.tabs(MODEL_NAMES)
         for tab, model in zip(sim_tabs, MODEL_NAMES):
             with tab:
-                st.plotly_chart(
+                render_plotly(
                     make_simulation_chart(
                         simulations[selected_ticker]["backtest"][model].paths,
                         title=f"{selected_ticker} - Backtesting con {model}",
                         observed=observed_test,
-                    ),
-                    use_container_width=True,
+                    )
                 )
     else:
         sim_tabs = st.tabs(MODEL_NAMES)
         for tab, model in zip(sim_tabs, MODEL_NAMES):
             with tab:
-                st.plotly_chart(
+                render_plotly(
                     make_simulation_chart(
                         simulations[selected_ticker]["forecast"][model].paths,
                         title=f"{selected_ticker} - Proyección a {forecast_days} días con {model}",
-                    ),
-                    use_container_width=True,
+                    )
                 )
 
     st.header("4. Tabla de RMSE por acción y por modelo")
-    st.dataframe(rmse_df.style.format({"RMSE": "{:.4f}", "RMSE % precio": "{:.2f}%"}), use_container_width=True)
-    st.plotly_chart(make_rmse_chart(rmse_df), use_container_width=True)
+    st.dataframe(rmse_df.style.format({"RMSE": "{:.4f}", "RMSE % precio": "{:.2f}%"}), width="stretch")
+    render_plotly(make_rmse_chart(rmse_df))
 
     st.header("5. Identificación del modelo ganador para cada acción")
     winner_cols = ["Acción", "Modelo ganador", "RMSE ganador", "RMSE ganador %"]
     st.dataframe(projection_df[winner_cols].style.format({
         "RMSE ganador": "{:.4f}",
         "RMSE ganador %": "{:.2f}%",
-    }), use_container_width=True)
+    }), width="stretch")
 
     st.header("6. Proyección a un mes con rango inferior, precio esperado y rango superior")
-    st.plotly_chart(make_projection_chart(projection_df), use_container_width=True)
+    render_plotly(make_projection_chart(projection_df))
     final_display = final_table.drop(columns=["Comentario ejecutivo de riesgo"], errors="ignore")
     st.dataframe(final_display.style.format({
         "RMSE GBM": "{:.4f}",
@@ -765,7 +1543,7 @@ def main() -> None:
         "Rango superior P95": "USD {:,.2f}",
         "Valorización esperada %": "{:.2f}%",
         "Amplitud rango %": "{:.2f}%",
-    }), use_container_width=True)
+    }), width="stretch")
 
     c1, c2 = st.columns(2)
     with c1:
@@ -782,6 +1560,15 @@ def main() -> None:
         mime="text/csv",
     )
 
+    st.header("8. Estrategia de inversión con opciones reales")
+    real_options_df = render_real_options_strategy(projection_df, forecast_days, float(annual_discount_rate))
+    st.download_button(
+        "Descargar árbol de opciones reales CSV",
+        data=to_csv_bytes(real_options_df),
+        file_name="arbol_opciones_reales.csv",
+        mime="text/csv",
+    )
+
     with st.expander("Parámetros estimados por modelo"):
         rows = []
         for ticker in tickers:
@@ -790,7 +1577,7 @@ def main() -> None:
                     params = simulations[ticker][phase][model].params
                     rows.append({"Acción": ticker, "Fase": phase, "Modelo": model, **params})
         params_df = pd.DataFrame(rows)
-        st.dataframe(params_df, use_container_width=True)
+        st.dataframe(params_df, width="stretch")
         st.download_button("Descargar parámetros CSV", data=to_csv_bytes(params_df), file_name="parametros_modelos.csv", mime="text/csv")
 
     st.caption(

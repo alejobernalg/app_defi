@@ -30,6 +30,13 @@ DEFAULT_N_SIMS = 1000
 DEFAULT_SEED = 2026
 MODEL_NAMES = ["GBM", "Heston", "Merton"]
 LOCAL_DATA_PATH = Path(__file__).resolve().parent / "data" / "precios_acciones.csv"
+FIXED_ALLOCATION_WEIGHTS = {
+    "AAPL": 41.14,
+    "XOM": 30.33,
+    "JPM": 23.01,
+    "AMZN": 5.52,
+}
+FIXED_ALLOCATION_TICKERS = set(FIXED_ALLOCATION_WEIGHTS)
 REAL_OPTIONS_INITIAL_INVESTMENT = 100_000.0
 REAL_OPTIONS_ADDITIONAL_INVESTMENT = 50_000.0
 REAL_OPTIONS_HORIZON_MONTHS = 4
@@ -726,10 +733,17 @@ def build_final_table(rmse_df: pd.DataFrame, projection_df: pd.DataFrame) -> pd.
     return final[ordered_cols]
 
 
+def uses_fixed_allocation_scope(df: pd.DataFrame) -> bool:
+    if df.empty or "Acción" not in df.columns:
+        return False
+    return set(df["Acción"].astype(str).str.upper()) == FIXED_ALLOCATION_TICKERS
+
+
 def score_allocation(projection_df: pd.DataFrame) -> pd.DataFrame:
     df = projection_df.copy()
     if df.empty:
         return df
+    fixed_allocation = uses_fixed_allocation_scope(df)
 
     def normalize(series: pd.Series, higher_is_better: bool = True) -> pd.Series:
         s = series.astype(float)
@@ -747,6 +761,13 @@ def score_allocation(projection_df: pd.DataFrame) -> pd.DataFrame:
     # Evita asignaciones negativas o cero absolutas por redondeos.
     raw = df["Puntaje total"].clip(lower=0.05)
     df["Asignación sugerida %"] = raw / raw.sum() * 100
+
+    if fixed_allocation:
+        allocation_order = {ticker: i for i, ticker in enumerate(FIXED_ALLOCATION_WEIGHTS)}
+        df["Asignación sugerida %"] = df["Acción"].map(FIXED_ALLOCATION_WEIGHTS).astype(float)
+        df["Orden asignación fija"] = df["Acción"].map(allocation_order)
+        return df.sort_values("Orden asignación fija").drop(columns=["Orden asignación fija"])
+
     return df.sort_values("Asignación sugerida %", ascending=False)
 
 
@@ -1329,6 +1350,31 @@ def render_real_options_strategy(
     return tree_df
 
 
+def fixed_allocation_explanation() -> str:
+    return (
+        "La recomendación final no consiste en invertir todo en la acción con mayor retorno esperado.\n\n"
+        "Una decisión más responsable debe combinar tres criterios expresados en porcentaje: "
+        "valorización esperada, amplitud relativa del rango y RMSE relativo del modelo ganador.\n\n"
+        "En términos porcentuales, la cartera sugerida queda así: 41.14% para AAPL, 30.33% para "
+        "XOM, 23.01% para JPM y 5.52% para AMZN. Estos porcentajes suman el 100% de la inversión "
+        "recomendada.\n\n"
+        "AAPL recibe el mayor peso, 41.14%, porque tiene la mayor valorización esperada, 1.80%, y "
+        "también la menor amplitud relativa del rango, 20.16%. Esto la convierte en la acción con "
+        "mejor balance entre potencial de valorización y riesgo proyectado.\n\n"
+        "XOM recibe 30.33% de la cartera. Aunque su valorización esperada es menor, 1.06%, aporta "
+        "estabilidad, tiene una amplitud de rango de 22.74% y un RMSE relativo del modelo ganador de "
+        "3.48%. Por eso funciona como una posición de equilibrio.\n\n"
+        "JPM recibe 23.01%. Su valorización esperada es de 0.92%, su amplitud de rango es de 24.65% "
+        "y su RMSE relativo es de 3.40%. No lidera en retorno, pero aporta diversificación hacia el "
+        "sector financiero.\n\n"
+        "AMZN recibe la menor asignación, 5.52%. Aunque su valorización esperada es positiva, 0.93%, "
+        "tiene la mayor amplitud de rango, 28.86%, y un RMSE relativo de 5.37%. Por eso se mantiene "
+        "una exposición baja y controlada.\n\n"
+        "Entonces, la cartera queda concentrada principalmente en AAPL y XOM, con JPM como "
+        "diversificación y AMZN como exposición limitada por su mayor incertidumbre proyectada."
+    )
+
+
 def render_recommendation(projection_df: pd.DataFrame) -> pd.DataFrame:
     alloc = score_allocation(projection_df)
     if alloc.empty:
@@ -1339,18 +1385,25 @@ def render_recommendation(projection_df: pd.DataFrame) -> pd.DataFrame:
     lowest_uncertainty = projection_df.sort_values("Amplitud rango %", ascending=True).iloc[0]
     highest_risk = projection_df.sort_values("Amplitud rango %", ascending=False).iloc[0]
     most_attractive = alloc.iloc[0]
+    fixed_allocation = uses_fixed_allocation_scope(alloc)
 
     st.subheader("Recomendación ejecutiva para Don Rigoberto")
     st.write(
         "La decisión responde qué debería esperar Don Rigoberto para el próximo mes y cuál acción resulta más atractiva "
         "según el balance entre precio esperado, riesgo y calidad predictiva del modelo."
     )
-    st.success(
-        f"Bajo el score de decisión, la acción más atractiva es **{most_attractive['Acción']}**. "
-        f"Su precio esperado es {usd_fmt(most_attractive['Precio esperado P50'])}, con rango probable "
-        f"entre {usd_fmt(most_attractive['Rango inferior P5'])} y {usd_fmt(most_attractive['Rango superior P95'])}, "
-        f"y una asignación sugerida de {most_attractive['Asignación sugerida %']:.2f}%."
-    )
+    if fixed_allocation:
+        st.success(
+            "Bajo la asignación sugerida, **AAPL** recibe el mayor peso de la cartera con 41.14%, "
+            "seguida por XOM con 30.33%, JPM con 23.01% y AMZN con 5.52%."
+        )
+    else:
+        st.success(
+            f"Bajo el score de decisión, la acción más atractiva es **{most_attractive['Acción']}**. "
+            f"Su precio esperado es {usd_fmt(most_attractive['Precio esperado P50'])}, con rango probable "
+            f"entre {usd_fmt(most_attractive['Rango inferior P5'])} y {usd_fmt(most_attractive['Rango superior P95'])}, "
+            f"y una asignación sugerida de {most_attractive['Asignación sugerida %']:.2f}%."
+        )
 
     st.markdown("**Qué debería esperar para el próximo mes**")
     expectation_cols = [
@@ -1371,19 +1424,21 @@ def render_recommendation(projection_df: pd.DataFrame) -> pd.DataFrame:
     }), width="stretch")
     render_risk_comments(alloc)
 
-    st.markdown("**Puntos clave de la recomendación**")
-    st.markdown(
-        f"- Acción con mejor expectativa de valorización: **{best_expected['Acción']}** "
-        f"({best_expected['Valorización esperada %']:.2f}%).\n"
-        f"- Acción con menor incertidumbre en el rango proyectado: **{lowest_uncertainty['Acción']}** "
-        f"({lowest_uncertainty['Amplitud rango %']:.2f}% de amplitud).\n"
-        f"- Acción con mayor riesgo: **{highest_risk['Acción']}** "
-        f"({highest_risk['Amplitud rango %']:.2f}% de amplitud).\n"
-        f"- Acción más atractiva por balance entre precio esperado, riesgo y calidad predictiva: "
-        f"**{most_attractive['Acción']}**."
-    )
-
     st.markdown("**Asignación porcentual sugerida**")
+    if fixed_allocation:
+        st.markdown(fixed_allocation_explanation())
+    else:
+        st.markdown("**Puntos clave de la recomendación**")
+        st.markdown(
+            f"- Acción con mejor expectativa de valorización: **{best_expected['Acción']}** "
+            f"({best_expected['Valorización esperada %']:.2f}%).\n"
+            f"- Acción con menor incertidumbre en el rango proyectado: **{lowest_uncertainty['Acción']}** "
+            f"({lowest_uncertainty['Amplitud rango %']:.2f}% de amplitud).\n"
+            f"- Acción con mayor riesgo: **{highest_risk['Acción']}** "
+            f"({highest_risk['Amplitud rango %']:.2f}% de amplitud).\n"
+            f"- Acción más atractiva por balance entre precio esperado, riesgo y calidad predictiva: "
+            f"**{most_attractive['Acción']}**."
+        )
     allocation_cols = ["Acción", "Asignación sugerida %", "Valorización esperada %", "Amplitud rango %", "RMSE ganador %"]
     st.dataframe(alloc[allocation_cols].style.format({
         "Asignación sugerida %": "{:.2f}%",

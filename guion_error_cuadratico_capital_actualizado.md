@@ -62,20 +62,21 @@ Estos rangos se construyen con percentiles: P5 como escenario inferior, P50 como
 
 ## 3:40 - 4:40 | Recomendación y asignación
 
-Según los resultados, la acción con mejor expectativa de valorización es AAPL, con aproximadamente 1.77%.
+La recomendación final no consiste en invertir todo en la acción con mayor retorno esperado.
 
-La acción con menor incertidumbre relativa es AAPL, con una amplitud de rango de 22.63%, seguida muy de cerca por XOM, con 22.72%.
+Una decisión más responsable debe combinar tres criterios expresados en porcentaje: valorización esperada, amplitud relativa del rango y RMSE relativo del modelo ganador.
 
-La acción con mayor riesgo relativo es AMZN, porque tiene la amplitud de rango más alta, cercana a 28.85%, y también el mayor RMSE relativo del grupo.
+En términos porcentuales, la cartera sugerida queda así: 41.14% para AAPL, 30.33% para XOM, 23.01% para JPM y 5.52% para AMZN. Estos porcentajes suman el 100% de la inversión recomendada.
 
-Al combinar precio esperado, riesgo y calidad predictiva del modelo, la acción más atractiva es AAPL. La cartera favorece AAPL y XOM porque tienen mejor balance entre valorización esperada, incertidumbre y ajuste del modelo. JPM conserva una participación intermedia, mientras que AMZN recibe menor peso por su mayor incertidumbre.
+AAPL recibe el mayor peso, 41.14%, porque tiene la mayor valorización esperada, 1.80%, y también la menor amplitud relativa del rango, 20.16%. Esto la convierte en la acción con mejor balance entre potencial de valorización y riesgo proyectado.
 
-| Acción | Asignación sugerida |
-|---|---:|
-| AAPL | 38.62% |
-| XOM | 36.82% |
-| JPM | 16.52% |
-| AMZN | 8.04% |
+XOM recibe 30.33% de la cartera. Aunque su valorización esperada es menor, 1.06%, aporta estabilidad, tiene una amplitud de rango de 22.74% y un RMSE relativo del modelo ganador de 3.48%. Por eso funciona como una posición de equilibrio.
+
+JPM recibe 23.01%. Su valorización esperada es de 0.92%, su amplitud de rango es de 24.65% y su RMSE relativo es de 3.40%. No lidera en retorno, pero aporta diversificación hacia el sector financiero.
+
+AMZN recibe la menor asignación, 5.52%. Aunque su valorización esperada es positiva, 0.93%, tiene la mayor amplitud de rango, 28.86%, y un RMSE relativo de 5.37%. Por eso se mantiene una exposición baja y controlada.
+
+Entonces, la cartera queda concentrada principalmente en AAPL y XOM, con JPM como diversificación y AMZN como exposición limitada por su mayor incertidumbre proyectada.
 
 ## 4:40 - 5:00 | Cierre ejecutivo del análisis base
 

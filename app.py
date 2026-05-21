@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from html import escape
 from math import comb
+from pathlib import Path
 from typing import Callable, Dict, List, Tuple
 
 import numpy as np
@@ -28,6 +29,7 @@ DEFAULT_FORECAST_DAYS = 21
 DEFAULT_N_SIMS = 1000
 DEFAULT_SEED = 2026
 MODEL_NAMES = ["GBM", "Heston", "Merton"]
+LOCAL_DATA_PATH = Path(__file__).resolve().parent / "data" / "precios_acciones.csv"
 REAL_OPTIONS_INITIAL_INVESTMENT = 100_000.0
 REAL_OPTIONS_ADDITIONAL_INVESTMENT = 50_000.0
 REAL_OPTIONS_HORIZON_MONTHS = 4
@@ -90,42 +92,65 @@ def normalize_tickers(raw_text: str) -> List[str]:
     return list(dict.fromkeys(tickers))
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def download_prices(tickers: Tuple[str, ...], period: str = DEFAULT_PERIOD) -> pd.DataFrame:
-    """Descarga precios de cierre ajustados desde Yahoo Finance mediante yfinance."""
-    raw = yf.download(
-        list(tickers),
-        period=period,
-        interval="1d",
-        auto_adjust=True,
-        progress=False,
-        threads=True,
-        group_by="column",
-    )
-
-    if raw.empty:
-        raise ValueError("Yahoo Finance no devolvió datos. Revisa los tickers o la conexión.")
-
-    if isinstance(raw.columns, pd.MultiIndex):
-        first_level = raw.columns.get_level_values(0)
-        if "Close" in first_level:
-            close = raw["Close"].copy()
-        elif "Adj Close" in first_level:
-            close = raw["Adj Close"].copy()
-        else:
-            raise ValueError("No se encontró la columna Close/Adj Close en la descarga.")
-    else:
-        col = "Close" if "Close" in raw.columns else "Adj Close"
-        close = raw[[col]].copy()
-        close.columns = [tickers[0]]
-
+def clean_price_data(close: pd.DataFrame, tickers: Tuple[str, ...]) -> pd.DataFrame:
+    close = close.copy()
+    close.columns = [str(col).strip().upper() for col in close.columns]
     close.index = pd.to_datetime(close.index)
     close = close.sort_index().ffill().dropna(axis=1, how="all").dropna(how="all")
     close = close[[t for t in tickers if t in close.columns]]
 
     if close.empty:
-        raise ValueError("No quedaron series válidas después de limpiar los datos descargados.")
+        raise ValueError("No quedaron series válidas después de limpiar los datos.")
     return close
+
+
+def load_local_prices(tickers: Tuple[str, ...]) -> pd.DataFrame:
+    if not LOCAL_DATA_PATH.exists():
+        raise FileNotFoundError(f"No se encontró el archivo local de respaldo: {LOCAL_DATA_PATH}")
+
+    local = pd.read_csv(LOCAL_DATA_PATH, index_col=0, parse_dates=True, encoding="utf-8-sig")
+    close = clean_price_data(local, tickers)
+    close.attrs["source"] = f"CSV local ({LOCAL_DATA_PATH.name})"
+    return close
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def download_prices(tickers: Tuple[str, ...], period: str = DEFAULT_PERIOD) -> pd.DataFrame:
+    """Descarga precios de cierre ajustados desde Yahoo Finance mediante yfinance."""
+    try:
+        raw = yf.download(
+            list(tickers),
+            period=period,
+            interval="1d",
+            auto_adjust=True,
+            progress=False,
+            threads=True,
+            group_by="column",
+        )
+
+        if raw.empty:
+            raise ValueError("Yahoo Finance no devolvió datos.")
+
+        if isinstance(raw.columns, pd.MultiIndex):
+            first_level = raw.columns.get_level_values(0)
+            if "Close" in first_level:
+                close = raw["Close"].copy()
+            elif "Adj Close" in first_level:
+                close = raw["Adj Close"].copy()
+            else:
+                raise ValueError("No se encontró la columna Close/Adj Close en la descarga.")
+        else:
+            col = "Close" if "Close" in raw.columns else "Adj Close"
+            close = raw[[col]].copy()
+            close.columns = [tickers[0]]
+
+        close = clean_price_data(close, tickers)
+        close.attrs["source"] = "Yahoo Finance"
+        return close
+    except Exception as exc:
+        close = load_local_prices(tickers)
+        close.attrs["fallback_reason"] = str(exc)
+        return close
 
 
 def log_returns(prices: pd.Series) -> pd.Series:
@@ -1480,6 +1505,11 @@ def main() -> None:
         st.stop()
 
     final_table = build_final_table(rmse_df, projection_df)
+    source = prices.attrs.get("source", "fuente no identificada")
+    if source.startswith("CSV local"):
+        st.info(f"Fuente de datos: {source}. Se usó el archivo incluido en el repositorio como respaldo.")
+    else:
+        st.caption(f"Fuente de datos: {source}")
 
     st.header("1. Gráfico histórico de precios")
     render_plotly(make_price_chart(prices, tickers))
